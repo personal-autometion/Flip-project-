@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Snap Particle Presentation</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #050508;
+      color: #f5d76e;
+      font-family: system-ui, sans-serif;
+      overflow: hidden;
+      height: 100vh;
+      width: 100vw;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      position: absolute;
+      top: 0;
+      left: 0;
+      z-index: 1;
+    }
+    #controls {
+      position: relative;
+      z-index: 10;
+      background: rgba(15, 15, 22, 0.9);
+      border: 1px solid rgba(245, 215, 110, 0.4);
+      padding: 24px;
+      border-radius: 16px;
+      text-align: center;
+      max-width: 90%;
+      width: 360px;
+      box-shadow: 0 0 30px rgba(245, 215, 110, 0.15);
+    }
+    h1 { font-size: 20px; margin-bottom: 12px; color: #f5d76e; }
+    p { font-size: 13px; color: #ccc; margin-bottom: 18px; line-height: 1.4; }
+    input[type="file"] { display: none; }
+    .btn {
+      display: inline-block;
+      background: linear-gradient(135deg, #d4af37, #f5d76e);
+      color: #050508;
+      font-weight: 700;
+      padding: 12px 20px;
+      border-radius: 8px;
+      border: none;
+      cursor: pointer;
+      margin: 6px;
+      font-size: 14px;
+      width: 100%;
+    }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    #status { margin-top: 12px; font-size: 13px; color: #f5d76e; }
+    #hud {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      display: none;
+      gap: 10px;
+      align-items: center;
+      background: rgba(0, 0, 0, 0.65);
+      padding: 8px 14px;
+      border-radius: 30px;
+      border: 1px solid rgba(245, 215, 110, 0.3);
+      font-size: 12px;
+      color: #fff;
+    }
+    #hud button {
+      background: #f5d76e;
+      color: #050508;
+      border: none;
+      padding: 6px 12px;
+      border-radius: 16px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #snapDot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #444;
+      display: inline-block;
+    }
+    #snapDot.active {
+      background: #00ffcc;
+      box-shadow: 0 0 10px #00ffcc;
+    }
+  </style>
+</head>
+<body>
+
+  <canvas id="canvas"></canvas>
+
+  <div id="controls">
+    <h1>Snap Presentation</h1>
+    <p>Upload multiple photos. Start the mic, then snap your fingers to trigger a glowing micro-particle transition to the next photo.</p>
+    <label for="fileInput" class="btn">1. Upload Photos</label>
+    <input type="file" id="fileInput" accept="image/*" multiple />
+    <button id="startBtn" class="btn" disabled>2. Start Presentation</button>
+    <div id="status">0 photos selected</div>
+  </div>
+
+  <div id="hud">
+    <span id="snapDot"></span>
+    <span id="slideInfo">1 / 1</span>
+    <button id="manualNext">Next</button>
+    <button id="exitBtn">Reset</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const fileInput = document.getElementById('fileInput');
+    const startBtn = document.getElementById('startBtn');
+    const statusEl = document.getElementById('status');
+    const controls = document.getElementById('controls');
+    const hud = document.getElementById('hud');
+    const slideInfo = document.getElementById('slideInfo');
+    const snapDot = document.getElementById('snapDot');
+    const manualNext = document.getElementById('manualNext');
+    const exitBtn = document.getElementById('exitBtn');
+
+    let images = [];
+    let currentIndex = 0;
+    let particles = [];
+    let animationId = null;
+    let isTransitioning = false;
+    let transitionProgress = 0;
+
+    let audioCtx = null;
+    let analyser = null;
+    let micStream = null;
+    let lastSnapTime = 0;
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    fileInput.addEventListener('change', (e) => {
+      const files = Array.from(e.target.files).filter(f => f.type.startsWith('image/'));
+      if (files.length === 0) return;
+      images = [];
+      let loaded = 0;
+      files.forEach((file, idx) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            images[idx] = img;
+            loaded++;
+            statusEl.textContent = `${loaded} photo${loaded > 1 ? 's' : ''} loaded`;
+            if (loaded >= 1) startBtn.disabled = false;
+          };
+          img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    });
+
+    function sampleImagePixels(img) {
+      const off = document.createElement('canvas');
+      const offCtx = off.getContext('2d');
+      const targetW = canvas.width;
+      const targetH = canvas.height;
+      off.width = targetW;
+      off.height = targetH;
+
+      const scale = Math.min(targetW / img.width, targetH / img.height);
+      const drawW = img.width * scale;
+      const drawH = img.height * scale;
+      const offsetX = (targetW - drawW) / 2;
+      const offsetY = (targetH - drawH) / 2;
+
+      offCtx.fillStyle = '#050508';
+      offCtx.fillRect(0, 0, targetW, targetH);
+      offCtx.drawImage(img, offsetX, offsetY, drawW, drawH);
+
+      const data = offCtx.getImageData(0, 0, targetW, targetH).data;
+      const gap = Math.max(4, Math.floor(Math.min(targetW, targetH) / 95));
+      const pts = [];
+
+      for (let y = 0; y < targetH; y += gap) {
+        for (let x = 0; x < targetW; x += gap) {
+          const i = (y * targetW + x) * 4;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          if (r + g + b > 20) {
+            pts.push({ x, y, r, g, b, size: gap * 0.72 });
+          }
+        }
+      }
+      return pts;
+    }
+
+    function drawStaticImage(img) {
+      ctx.fillStyle = '#050508';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const scale = Math.min(canvas.width / img.width, canvas.height / img.height);
+      const w = img.width * scale;
+      const h = img.height * scale;
+      ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    }
+
+    function triggerNextTransition() {
+      if (isTransitioning || images.length < 2) return;
+      const nextIndex = (currentIndex + 1) % images.length;
+      const fromPts = sampleImagePixels(images[currentIndex]);
+      const toPts = sampleImagePixels(images[nextIndex]);
+
+      const count = Math.max(fromPts.length, toPts.length);
+      particles = [];
+      for (let i = 0; i < count; i++) {
+        const a = fromPts[i % fromPts.length];
+        const b = toPts[i % toPts.length];
+        const angle = Math.random() * Math.PI * 2;
+        const speed = 40 + Math.random() * 220;
+        particles.push({
+          sx: a.x, sy: a.y, sr: a.r, sg: a.g, sb: a.b,
+          tx: b.x, ty: b.y, tr: b.r, tg: b.g, tb: b.b,
+          mx: (a.x + b.x) / 2 + Math.cos(angle) * speed,
+          my: (a.y + b.y) / 2 + Math.sin(angle) * speed,
+          size: Math.max(1.8, a.size)
+        });
+      }
+
+      isTransitioning = true;
+      transitionProgress = 0;
+      currentIndex = nextIndex;
+      slideInfo.textContent = `${currentIndex + 1} / ${images.length}`;
+      animateTransition();
+    }
+
+    function animateTransition() {
+      transitionProgress += 0.018;
+      const t = Math.min(1, transitionProgress);
+      const inv = 1 - t;
+
+      ctx.fillStyle = 'rgba(5, 5, 8, 0.35)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const x = inv * inv * p.sx + 2 * inv * t * p.mx + t * t * p.tx;
+        const y = inv * inv * p.sy + 2 * inv * t * p.my + t * t * p.ty;
+        const r = Math.round(p.sr + (p.tr - p.sr) * t);
+        const g = Math.round(p.sg + (p.tg - p.sg) * t);
+        const b = Math.round(p.sb + (p.tb - p.sb) * t);
+
+        const glowBoost = Math.sin(t * Math.PI) * 1.4;
+        const sz = p.size * (1 + glowBoost * 0.4);
+
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(x, y, sz, sz);
+      }
+
+      ctx.restore();
+
+      if (t < 1) {
+        animationId = requestAnimationFrame(animateTransition);
+      } else {
+        isTransitioning = false;
+        drawStaticImage(images[currentIndex]);
+      }
+    }
+
+    async function initMic() {
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+        });
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const source = audioCtx.createMediaStreamSource(micStream);
+
+        const highpass = audioCtx.createBiquadFilter();
+        highpass.type = 'highpass';
+        highpass.frequency.value = 1800;
+
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+
+        source.connect(highpass);
+        highpass.connect(analyser);
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+        function detectSnap() {
+          if (!analyser) return;
+          analyser.getByteTimeDomainData(dataArray);
+          let peak = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            const amp = Math.abs(dataArray[i] - 128);
+            if (amp > peak) peak = amp;
+          }
+
+          const now = Date.now();
+          if (peak > 52 && now - lastSnapTime > 750) {
+            lastSnapTime = now;
+            snapDot.classList.add('active');
+            setTimeout(() => snapDot.classList.remove('active'), 350);
+            triggerNextTransition();
+          }
+          requestAnimationFrame(detectSnap);
+        }
+        detectSnap();
+      } catch (err) {
+        alert('Microphone access denied. You can still use the Next button.');
+      }
+    }
+
+    startBtn.addEventListener('click', async () => {
+      if (images.length === 0) return;
+      controls.style.display = 'none';
+      hud.style.display = 'flex';
+      currentIndex = 0;
+      slideInfo.textContent = `1 / ${images.length}`;
+      drawStaticImage(images[0]);
+      await initMic();
+    });
+
+    manualNext.addEventListener('click', triggerNextTransition);
+
+    exitBtn.addEventListener('click', () => {
+      if (animationId) cancelAnimationFrame(animationId);
+      if (micStream) micStream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
+      analyser = null;
+      audioCtx = null;
+      micStream = null;
+      isTransitioning = false;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      hud.style.display = 'none';
+      controls.style.display = 'block';
+    });
+  </script>
+</body>
+</html>
