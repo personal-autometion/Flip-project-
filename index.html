@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Snap Particle Presentation</title>
+  <title>Snap Particle Presentation v2</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -30,7 +30,7 @@
     #controls {
       position: relative;
       z-index: 10;
-      background: rgba(15, 15, 22, 0.9);
+      background: rgba(15, 15, 22, 0.92);
       border: 1px solid rgba(245, 215, 110, 0.4);
       padding: 24px;
       border-radius: 16px;
@@ -51,7 +51,7 @@
       border-radius: 8px;
       border: none;
       cursor: pointer;
-      margin: 6px;
+      margin: 6px 0;
       font-size: 14px;
       width: 100%;
     }
@@ -59,39 +59,81 @@
     #status { margin-top: 12px; font-size: 13px; color: #f5d76e; }
     #hud {
       position: fixed;
-      bottom: 18px;
+      bottom: 14px;
       left: 50%;
       transform: translateX(-50%);
       z-index: 10;
       display: none;
-      gap: 10px;
+      flex-direction: column;
+      gap: 8px;
       align-items: center;
-      background: rgba(0, 0, 0, 0.65);
-      padding: 8px 14px;
-      border-radius: 30px;
-      border: 1px solid rgba(245, 215, 110, 0.3);
+      background: rgba(0, 0, 0, 0.78);
+      padding: 10px 16px;
+      border-radius: 18px;
+      border: 1px solid rgba(245, 215, 110, 0.35);
       font-size: 12px;
       color: #fff;
+      width: 92%;
+      max-width: 380px;
+    }
+    .hud-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
     }
     #hud button {
       background: #f5d76e;
       color: #050508;
       border: none;
       padding: 6px 12px;
-      border-radius: 16px;
+      border-radius: 14px;
       font-weight: 700;
       cursor: pointer;
     }
     #snapDot {
-      width: 10px;
-      height: 10px;
+      width: 12px;
+      height: 12px;
       border-radius: 50%;
       background: #444;
       display: inline-block;
+      flex-shrink: 0;
     }
     #snapDot.active {
       background: #00ffcc;
-      box-shadow: 0 0 10px #00ffcc;
+      box-shadow: 0 0 12px #00ffcc;
+    }
+    #meterWrap {
+      flex: 1;
+      height: 8px;
+      background: #222;
+      border-radius: 4px;
+      overflow: hidden;
+      position: relative;
+    }
+    #meterFill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #00ffcc, #f5d76e, #ff4d4d);
+      transition: width 0.05s linear;
+    }
+    #thresholdLine {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #ffffff;
+      left: 22%;
+    }
+    #micMsg {
+      font-size: 11px;
+      color: #ff9999;
+      text-align: center;
+    }
+    input[type="range"] {
+      flex: 1;
+      accent-color: #f5d76e;
     }
   </style>
 </head>
@@ -101,7 +143,7 @@
 
   <div id="controls">
     <h1>Snap Presentation</h1>
-    <p>Upload multiple photos. Start the mic, then snap your fingers to trigger a glowing micro-particle transition to the next photo.</p>
+    <p>Upload multiple photos. Start the mic, then snap your fingers to trigger a glowing micro-particle transition.</p>
     <label for="fileInput" class="btn">1. Upload Photos</label>
     <input type="file" id="fileInput" accept="image/*" multiple />
     <button id="startBtn" class="btn" disabled>2. Start Presentation</button>
@@ -109,10 +151,26 @@
   </div>
 
   <div id="hud">
-    <span id="snapDot"></span>
-    <span id="slideInfo">1 / 1</span>
-    <button id="manualNext">Next</button>
-    <button id="exitBtn">Reset</button>
+    <div class="hud-row">
+      <span id="snapDot"></span>
+      <span id="slideInfo">1 / 1</span>
+      <button id="manualNext">Next</button>
+      <button id="exitBtn">Reset</button>
+    </div>
+    <div class="hud-row">
+      <span>Mic</span>
+      <div id="meterWrap">
+        <div id="meterFill"></div>
+        <div id="thresholdLine"></div>
+      </div>
+      <span id="peakVal">0</span>
+    </div>
+    <div class="hud-row">
+      <label for="sensRange">Sens:</label>
+      <input type="range" id="sensRange" min="10" max="80" value="22" />
+      <span id="sensVal">22</span>
+    </div>
+    <div id="micMsg"></div>
   </div>
 
   <script>
@@ -127,11 +185,18 @@
     const snapDot = document.getElementById('snapDot');
     const manualNext = document.getElementById('manualNext');
     const exitBtn = document.getElementById('exitBtn');
+    const meterFill = document.getElementById('meterFill');
+    const thresholdLine = document.getElementById('thresholdLine');
+    const peakValEl = document.getElementById('peakVal');
+    const sensRange = document.getElementById('sensRange');
+    const sensVal = document.getElementById('sensVal');
+    const micMsg = document.getElementById('micMsg');
 
     let images = [];
     let currentIndex = 0;
     let particles = [];
     let animationId = null;
+    let micRafId = null;
     let isTransitioning = false;
     let transitionProgress = 0;
 
@@ -139,10 +204,21 @@
     let analyser = null;
     let micStream = null;
     let lastSnapTime = 0;
+    let snapThreshold = parseInt(sensRange.value, 10);
+
+    sensRange.addEventListener('input', () => {
+      snapThreshold = parseInt(sensRange.value, 10);
+      sensVal.textContent = snapThreshold;
+      thresholdLine.style.left = `${Math.min(100, (snapThreshold / 128) * 100)}%`;
+    });
+    thresholdLine.style.left = `${Math.min(100, (snapThreshold / 128) * 100)}%`;
 
     function resize() {
       canvas.width = window.innerWidth;
       canvas.height = window.innerHeight;
+      if (!isTransitioning && images[currentIndex] && hud.style.display === 'flex') {
+        drawStaticImage(images[currentIndex]);
+      }
     }
     window.addEventListener('resize', resize);
     resize();
@@ -279,16 +355,24 @@
     }
 
     async function initMic() {
+      micMsg.textContent = '';
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        micMsg.textContent = 'Mic unavailable on this URL. Use HTTPS (Netlify/GitHub Pages).';
+        return;
+      }
       try {
         micStream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
         });
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
         const source = audioCtx.createMediaStreamSource(micStream);
 
         const highpass = audioCtx.createBiquadFilter();
         highpass.type = 'highpass';
-        highpass.frequency.value = 1800;
+        highpass.frequency.value = 1200;
 
         analyser = audioCtx.createAnalyser();
         analyser.fftSize = 256;
@@ -307,18 +391,21 @@
             if (amp > peak) peak = amp;
           }
 
+          peakValEl.textContent = peak;
+          meterFill.style.width = `${Math.min(100, (peak / 128) * 100)}%`;
+
           const now = Date.now();
-          if (peak > 52 && now - lastSnapTime > 750) {
+          if (peak >= snapThreshold && now - lastSnapTime > 700) {
             lastSnapTime = now;
             snapDot.classList.add('active');
             setTimeout(() => snapDot.classList.remove('active'), 350);
             triggerNextTransition();
           }
-          requestAnimationFrame(detectSnap);
+          micRafId = requestAnimationFrame(detectSnap);
         }
         detectSnap();
       } catch (err) {
-        alert('Microphone access denied. You can still use the Next button.');
+        micMsg.textContent = 'Mic denied or blocked. Allow mic permission or host on HTTPS.';
       }
     }
 
@@ -336,6 +423,7 @@
 
     exitBtn.addEventListener('click', () => {
       if (animationId) cancelAnimationFrame(animationId);
+      if (micRafId) cancelAnimationFrame(micRafId);
       if (micStream) micStream.getTracks().forEach(t => t.stop());
       if (audioCtx) audioCtx.close();
       analyser = null;
